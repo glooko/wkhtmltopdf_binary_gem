@@ -12,6 +12,7 @@ require 'fileutils'
 require 'logger'
 require 'digest'
 require 'shellwords'
+require 'tmpdir'
 
 LOGGER = Logger.new $stderr
 
@@ -60,9 +61,20 @@ output_path = "#{temp_path}/output_#{uuid}.html"
 
 # append digest to the original URL
 html_url += "?digest=#{Digest::SHA256.file(html_path).hexdigest}"
+
+# Without --user-data-dir, Chromium 151+ creates its temporary profile in
+# ~/.config/chromium-headless/scoped_dir* and the profile's cache in
+# ~/.cache/chromium-headless/scoped_dir*, then deletes only the profile on exit:
+# one leaked cache folder per run (GSL-1945). Give every run its own profile with
+# the cache inside it and delete it below. Never share one profile between runs:
+# PDF sections render in parallel, and Chromium aborts every instance after the
+# first one on a profile (exit 21, ProcessSingleton).
+profile_dir = Dir.mktmpdir('chromium-pdf-')
 chromium_command =
-  'chromium --headless --disable-gpu --dump-dom ' \
-  "#{Shellwords.escape(html_url)} > #{Shellwords.escape(output_path)}"
+  'chromium --headless --disable-gpu ' \
+  "--user-data-dir=#{Shellwords.escape(profile_dir)} " \
+  "--disk-cache-dir=#{Shellwords.escape(File.join(profile_dir, 'cache'))} " \
+  "--dump-dom #{Shellwords.escape(html_url)} > #{Shellwords.escape(output_path)}"
 
 pdf_succeeded = false
 begin
@@ -89,6 +101,8 @@ begin
 
   pdf_succeeded = true
 ensure
+  # the profile is never useful for debugging, so it goes regardless of keep_on_failure
+  FileUtils.rm_rf profile_dir
   keep_on_failure = ENV.fetch('wkhtmltopdf_keep_tmp_files_on_failure', 'false').downcase == 'true'
   if pdf_succeeded || !keep_on_failure
     FileUtils.rm_f html_path
